@@ -1,263 +1,162 @@
-require("dotenv").config();
-const {
-  Client,
-  GatewayIntentBits,
-  Partials,
-  ChannelType,
-  EmbedBuilder,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  Events,
-  ModalBuilder,
-  TextInputBuilder,
-  TextInputStyle
-} = require("discord.js");
-
+const { Client, GatewayIntentBits, Partials, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent,
-    GatewayIntentBits.DirectMessages
-  ],
-  partials: [Partials.Channel],
+    intents: [
+        GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.MessageContent,
+        GatewayIntentBits.DirectMessages
+    ],
+    partials: [Partials.Channel]
 });
 
-client.ticketMap = new Map(); // Map<channelId, userId>
+// Load environment variables from Render
+const BOT_TOKEN = process.env.BOT_TOKEN;
+const GUILD_ID = process.env.GUILD_ID;
+const STAFF_ROLE_IDS = process.env.STAFF_ROLE_IDS.split(','); // comma-separated IDs
+const TICKET_CATEGORY_ID = process.env.TICKET_CATEGORY_ID;
+const TICKET_LOG_CHANNEL_ID = process.env.TICKET_LOG_CHANNEL_ID;
 
-client.once("ready", () => {
-  console.log(`✅ Logged in as ${client.user.tag}`);
+client.once('ready', () => {
+    console.log(`✅ Logged in as ${client.user.tag}`);
 });
 
-// ----- DM listener for ticket creation -----
-client.on("messageCreate", async (message) => {
-  if (message.author.bot || message.channel.type !== ChannelType.DM) return;
+client.on('messageCreate', async message => {
+    if (message.author.bot) return;
 
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId("confirm_ticket").setLabel("Yes").setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId("cancel_ticket").setLabel("No").setStyle(ButtonStyle.Danger)
-  );
+    // DM to open ticket
+    if (message.channel.type === 1) { // DM
+        const confirmRow = new ActionRowBuilder()
+            .addComponents(
+                new ButtonBuilder()
+                    .setCustomId('confirm_ticket')
+                    .setLabel('Yes, open ticket')
+                    .setStyle(ButtonStyle.Success)
+            );
 
-  const embed = new EmbedBuilder()
-    .setTitle("Open a Ticket?")
-    .setDescription("Do you want to open a support ticket with our team?")
-    .setColor("Blue")
-    .setTimestamp();
+        const confirmEmbed = new EmbedBuilder()
+            .setTitle('Ticket Confirmation')
+            .setDescription('Do you want to open a ticket?')
+            .setColor('Blue');
 
-  await message.channel.send({ embeds: [embed], components: [row] });
-});
-
-// ----- Interaction handler -----
-client.on(Events.InteractionCreate, async (interaction) => {
-  if (!interaction.isButton() && !interaction.isModalSubmit()) return;
-  const user = interaction.user;
-
-  // Cancel ticket
-  if (interaction.isButton() && interaction.customId === "cancel_ticket") {
-    await interaction.update({ content: "❌ Ticket creation cancelled.", embeds: [], components: [] });
-    return;
-  }
-
-  // Confirm ticket
-  if (interaction.isButton() && interaction.customId === "confirm_ticket") {
-    await interaction.update({ content: "✅ Ticket creation in progress...", embeds: [], components: [] });
-
-    try {
-      const guild = await client.guilds.fetch(process.env.GUILD_ID);
-      const category = await guild.channels.fetch(process.env.TICKET_CATEGORY_ID);
-
-      const ticketChannel = await guild.channels.create({
-        name: `ticket-${user.username}`,
-        type: ChannelType.GuildText,
-        parent: category.id,
-        permissionOverwrites: [
-          { id: guild.roles.everyone, deny: ['ViewChannel'] },
-          { id: user.id, allow: ['ViewChannel', 'SendMessages', 'ReadMessageHistory'] },
-        ],
-      });
-
-      client.ticketMap.set(ticketChannel.id, user.id);
-
-      // Staff roles
-      const staffRoles = process.env.STAFF_ROLE_IDS ? process.env.STAFF_ROLE_IDS.split(",") : [];
-      for (const roleId of staffRoles) {
-        await ticketChannel.permissionOverwrites.edit(roleId, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true });
-      }
-
-      // Ticket channel message
-      const embed = new EmbedBuilder()
-        .setTitle("New Ticket")
-        .setDescription(`Ticket from **${user.tag}**`)
-        .setColor("Blue")
-        .setTimestamp();
-
-      const buttons = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`claim_${ticketChannel.id}`).setLabel("Claim").setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(`close_${ticketChannel.id}`).setLabel("Close").setStyle(ButtonStyle.Danger)
-      );
-
-      await ticketChannel.send({
-        content: staffRoles.length > 0 ? staffRoles.map(id => `<@&${id}>`).join(" ") : "",
-        embeds: [embed],
-        components: [buttons],
-      });
-
-      // User DM
-      const confirmationEmbed = new EmbedBuilder()
-        .setTitle("Ticket Creation Confirmation")
-        .setDescription(
-          "Important: Temporary Support Delay\n\n" +
-          "Thanks for opening a ticket. Our team may take longer than usual to respond.\n" +
-          "Please describe clearly why you opened your ticket."
-        )
-        .setColor("Green")
-        .setTimestamp();
-      await user.send({ embeds: [confirmationEmbed] });
-
-      // Ticket log
-      const logChannel = await guild.channels.fetch(process.env.TICKET_LOG_CHANNEL_ID);
-      await logChannel.send({
-        embeds: [
-          new EmbedBuilder()
-            .setTitle("🎫 Ticket Opened")
-            .setDescription(`**User:** ${user.tag} (${user.id})\n**Channel:** <#${ticketChannel.id}>`)
-            .setColor("Green")
-            .setTimestamp()
-        ]
-      });
-
-    } catch (err) {
-      console.error("❌ Error creating ticket:", err);
-      await user.send("⚠️ Something went wrong while creating your ticket.");
-    }
-    return;
-  }
-
-  // Claim / Close buttons
-  if (interaction.isButton() && (interaction.customId.startsWith("claim") || interaction.customId.startsWith("close"))) {
-    const [action, channelId] = interaction.customId.split("_");
-    const ticketUserId = client.ticketMap.get(channelId);
-    if (!ticketUserId) return;
-    const ticketChannel = await client.channels.fetch(channelId);
-
-    if (action === "claim") {
-      if (ticketChannel.claimedBy) {
-        await interaction.reply({ content: `❌ Ticket already claimed by <@${ticketChannel.claimedBy}>`, ephemeral: true });
+        const sent = await message.channel.send({ embeds: [confirmEmbed], components: [confirmRow] });
         return;
-      }
-      ticketChannel.claimedBy = interaction.user.id;
-      await interaction.update({ content: `✅ Ticket claimed by <@${interaction.user.id}>`, components: interaction.message.components });
-
-      // Log claimed
-      const logChannel = await ticketChannel.guild.channels.fetch(process.env.TICKET_LOG_CHANNEL_ID);
-      await logChannel.send({
-        embeds: [
-          new EmbedBuilder()
-            .setTitle("✅ Ticket Claimed")
-            .setDescription(`**Channel:** <#${ticketChannel.id}>\n**Claimed By:** ${interaction.user.tag}`)
-            .setColor("Blue")
-            .setTimestamp()
-        ]
-      });
-      return;
     }
 
-    if (action === "close") {
-      const modal = new ModalBuilder()
-        .setCustomId(`close_modal_${channelId}`)
-        .setTitle("Close Ticket");
-
-      const reasonInput = new TextInputBuilder()
-        .setCustomId("close_reason")
-        .setLabel("Reason for closing ticket")
-        .setStyle(TextInputStyle.Paragraph)
-        .setRequired(true);
-
-      const handledInput = new TextInputBuilder()
-        .setCustomId("close_handled")
-        .setLabel("Was the ticket handled? (Yes/No)")
-        .setStyle(TextInputStyle.Short)
-        .setRequired(true);
-
-      modal.addComponents(
-        new ActionRowBuilder().addComponents(reasonInput),
-        new ActionRowBuilder().addComponents(handledInput)
-      );
-
-      await interaction.showModal(modal);
-      return;
-    }
-  }
-
-  // Modal submit
-  if (interaction.isModalSubmit() && interaction.customId.startsWith("close_modal_")) {
-    const channelId = interaction.customId.split("_")[2];
-    const ticketUserId = client.ticketMap.get(channelId);
-
-    if (!channelId || !ticketUserId) {
-      return interaction.reply({ content: "❌ Could not find ticket info.", ephemeral: true });
-    }
-
-    try {
-      const ticketChannel = await client.channels.fetch(channelId);
-      const reason = interaction.fields.getTextInputValue("close_reason");
-      const handled = interaction.fields.getTextInputValue("close_handled").toLowerCase() === "yes";
-
-      const ticketUser = await client.users.fetch(ticketUserId);
-
-      let dmMessage;
-      if (handled) {
-        dmMessage = "✅ Your ticket has been closed. Thanks for contacting Los Angeles Airlines Support! Enjoy your day!";
-      } else {
-        dmMessage = `⚠️ Your ticket has been closed. Reason: ${reason}`;
-      }
-
-      const dmEmbed = new EmbedBuilder()
-        .setTitle("Ticket Closed")
-        .setDescription(dmMessage)
-        .setColor("Red")
-        .setTimestamp();
-
-      try { await ticketUser.send({ embeds: [dmEmbed] }); } catch {}
-
-      // Log closure
-      const logChannel = await ticketChannel.guild.channels.fetch(process.env.TICKET_LOG_CHANNEL_ID);
-      await logChannel.send({
-        embeds: [
-          new EmbedBuilder()
-            .setTitle("🗑️ Ticket Closed")
-            .setDescription(`**Channel:** <#${ticketChannel.id}>\n**Closed By:** ${interaction.user.tag}\n**Handled:** ${handled ? "Yes" : "No"}\n**Reason:** ${reason}`)
-            .setColor("Red")
-            .setTimestamp()
-        ]
-      });
-
-      client.ticketMap.delete(channelId);
-      await ticketChannel.delete("Ticket closed");
-
-      await interaction.reply({ content: "✅ Ticket closed successfully.", ephemeral: true });
-    } catch (err) {
-      console.error("❌ Error closing ticket:", err);
-      await interaction.reply({ content: "❌ Something went wrong while closing the ticket.", ephemeral: true });
-    }
-  }
+    // Optional: Handle other commands like !modcall
 });
 
-// ----- Forward messages -----
-// Staff → User
-client.on("messageCreate", async (message) => {
-  if (message.author.bot) return;
+client.on('interactionCreate', async interaction => {
+    if (!interaction.isButton()) return;
 
-  if (message.channel.type === ChannelType.GuildText && client.ticketMap.has(message.channel.id) && message.author.id !== client.user.id) {
-    const userId = client
-const express = require("express");
-const app = express();
-const PORT = process.env.PORT || 3000;
+    // Confirm ticket button
+    if (interaction.customId === 'confirm_ticket') {
+        await interaction.deferUpdate();
 
-// Simple endpoint to respond to pings
-app.get("/", (req, res) => {
-  res.send("Bot is alive!");
+        // Create ticket channel
+        const guild = client.guilds.cache.get(GUILD_ID);
+        if (!guild) return;
+
+        const ticketChannel = await guild.channels.create({
+            name: `ticket-${interaction.user.username}`.toLowerCase().replace(/\s/g, '-'),
+            type: 0, // GUILD_TEXT
+            parent: TICKET_CATEGORY_ID,
+            permissionOverwrites: [
+                {
+                    id: guild.roles.everyone,
+                    deny: ['ViewChannel']
+                },
+                ...STAFF_ROLE_IDS.map(id => ({ id, allow: ['ViewChannel', 'SendMessages'] })),
+                { id: interaction.user.id, allow: ['ViewChannel', 'SendMessages'] }
+            ]
+        });
+
+        // Send confirmation to user
+        const embedUser = new EmbedBuilder()
+            .setTitle('Ticket Created')
+            .setDescription('Important: Temporary Support Delay\nThanks for opening a ticket. Please describe your issue clearly.')
+            .setColor('Green');
+
+        await interaction.user.send({ embeds: [embedUser] });
+
+        // Send message in ticket channel
+        const embedChannel = new EmbedBuilder()
+            .setTitle('New Ticket')
+            .setDescription(`Opened by <@${interaction.user.id}>`)
+            .setColor('Green');
+
+        const closeButton = new ActionRowBuilder()
+            .addComponents(
+                new ButtonBuilder()
+                    .setCustomId('close_ticket')
+                    .setLabel('Close Ticket')
+                    .setStyle(ButtonStyle.Danger),
+                new ButtonBuilder()
+                    .setCustomId('claim_ticket')
+                    .setLabel('Claim Ticket')
+                    .setStyle(ButtonStyle.Primary)
+            );
+
+        await ticketChannel.send({ content: `<@&${STAFF_ROLE_IDS.join('> <@&')}>`, embeds: [embedChannel], components: [closeButton] });
+
+        // Log ticket opened
+        const logChannel = guild.channels.cache.get(TICKET_LOG_CHANNEL_ID);
+        if (logChannel) {
+            const logEmbed = new EmbedBuilder()
+                .setTitle('Ticket Opened')
+                .setDescription(`Ticket ${ticketChannel.name} opened by <@${interaction.user.id}>`)
+                .setColor('Blue');
+            logChannel.send({ embeds: [logEmbed] });
+        }
+    }
+
+    // Claim ticket
+    if (interaction.customId === 'claim_ticket') {
+        const member = interaction.member;
+        const ticketMsg = await interaction.channel.send({ content: `${member} claimed this ticket.` });
+        await interaction.deferUpdate();
+    }
+
+    // Close ticket
+    if (interaction.customId === 'close_ticket') {
+        await interaction.deferUpdate();
+        const filter = m => m.author.id === interaction.user.id;
+
+        const embedAsk = new EmbedBuilder()
+            .setTitle('Close Ticket')
+            .setDescription('Are you sure you want to close this ticket? Type the reason or "handled" if issue was resolved.')
+            .setColor('Red');
+
+        await interaction.channel.send({ embeds: [embedAsk] });
+
+        interaction.channel.awaitMessages({ filter, max: 1, time: 60000, errors: ['time'] })
+            .then(async collected => {
+                const reason = collected.first().content;
+                const user = interaction.channel.members.find(m => !m.user.bot);
+
+                if (user) {
+                    let msgContent = reason.toLowerCase() === 'handled'
+                        ? 'Your ticket has been closed. Thanks for contacting Los Angeles Airlines Support! Enjoy your day!'
+                        : `Your ticket has been closed. Reason: ${reason}`;
+
+                    user.send({ content: msgContent }).catch(() => { });
+                }
+
+                // Log closure
+                const guild = interaction.guild;
+                const logChannel = guild.channels.cache.get(TICKET_LOG_CHANNEL_ID);
+                if (logChannel) {
+                    const logEmbed = new EmbedBuilder()
+                        .setTitle('Ticket Closed')
+                        .setDescription(`Ticket ${interaction.channel.name} closed by ${interaction.user.tag}\nReason: ${reason}`)
+                        .setColor('Red');
+                    logChannel.send({ embeds: [logEmbed] });
+                }
+
+                // Delete ticket channel
+                interaction.channel.delete();
+            })
+            .catch(() => interaction.channel.send('Ticket close timed out.'));
+    }
 });
 
-app.listen(PORT, () => console.log(`🌐 Keep-alive server running on port ${PORT}`));
+client.login(BOT_TOKEN);
