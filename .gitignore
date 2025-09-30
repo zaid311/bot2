@@ -1,2 +1,2 @@
-.envgit add .gitignore
-git commit -m "Add .gitignore to ignore .env"
+.env
+node_modules/
