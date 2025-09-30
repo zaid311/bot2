@@ -1,2 +1,2 @@
-".env" 
-".env" 
+.envgit add .gitignore
+git commit -m "Add .gitignore to ignore .env"
